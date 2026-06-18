@@ -1,0 +1,17 @@
+[Unit]
+Description=Codex Speech-to-Text Daemon
+Documentation=https://github.com/anthropics/codex-desktop-linux
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/codex-speech-to-text daemon
+Restart=on-failure
+RestartSec=3
+
+# Environment for audio and display access
+Environment=DISPLAY=:0
+
+[Install]
+WantedBy=graphical-session.target

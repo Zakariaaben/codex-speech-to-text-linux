@@ -1,0 +1,21 @@
+[package]
+name = "codex-speech-to-text-linux"
+version = "0.1.0-linux-alpha1"
+edition = "2021"
+description = "System-wide speech-to-text using the Codex transcription API"
+
+[[bin]]
+name = "codex-speech-to-text"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+dirs = "5.0"
+libc = "0.2"
+reqwest = { version = "0.12", features = ["blocking", "multipart", "json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.51", features = ["macros", "rt", "process", "time", "io-util"] }
+uuid = { version = "1.11", features = ["v4"] }
