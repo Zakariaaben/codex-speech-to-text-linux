@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
+use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand};
+use dialoguer::{theme::ColorfulTheme, Select};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -13,11 +15,12 @@ use std::{
     },
     time::Duration,
 };
-use uuid::Uuid;
 
 const DEFAULT_CONFIG_NAME: &str = "codex-speech-to-text";
 const SOCKET_NAME: &str = "codex-stt.sock";
 const TEMP_AUDIO_FILE: &str = "codex-stt-recording.webm";
+const HISTORY_FILE: &str = "history.json";
+const MAX_HISTORY_ENTRIES: usize = 100;
 
 /// Codex auth.json format (from ~/.codex/auth.json)
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +64,27 @@ enum Commands {
     Doctor,
     /// Initialize or update configuration
     Init,
+    /// Browse and copy from transcription history
+    History {
+        /// Show last N entries (default: 20)
+        #[arg(short, long, default_value = "20")]
+        limit: usize,
+    },
+    /// Clear transcription history
+    ClearHistory,
+}
+
+/// A single transcription history entry
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct HistoryEntry {
+    timestamp: DateTime<Local>,
+    transcript: String,
+}
+
+/// History storage
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct History {
+    entries: Vec<HistoryEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,7 +160,19 @@ fn main() -> Result<()> {
         Commands::Transcribe { file } => transcribe_file(&file),
         Commands::Doctor => doctor(),
         Commands::Init => init_config(),
+        Commands::History { limit } => show_history(limit),
+        Commands::ClearHistory => clear_history(),
     }
+}
+
+fn data_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(DEFAULT_CONFIG_NAME)
+}
+
+fn history_path() -> PathBuf {
+    data_dir().join(HISTORY_FILE)
 }
 
 fn config_dir() -> PathBuf {
@@ -673,6 +709,8 @@ fn handle_daemon_message(
                 Ok(transcript) => {
                     // Stop indicator
                     stop_recording_indicator();
+                    // Save to history
+                    let _ = add_to_history(&transcript);
                     // Clean up audio file
                     let _ = fs::remove_file(&audio_path);
                     DaemonResponse {
@@ -981,4 +1019,105 @@ fn switch_indicator_to_transcribing() {
             libc::kill(pid as i32, libc::SIGUSR1);
         }
     }
+}
+
+// ============ History Functions ============
+
+fn load_history() -> History {
+    let path = history_path();
+    if !path.exists() {
+        return History::default();
+    }
+    
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(history: &History) -> Result<()> {
+    let dir = data_dir();
+    fs::create_dir_all(&dir)?;
+    
+    let path = history_path();
+    let content = serde_json::to_string_pretty(history)?;
+    fs::write(&path, content)?;
+    
+    Ok(())
+}
+
+fn add_to_history(transcript: &str) -> Result<()> {
+    let mut history = load_history();
+    
+    // Add new entry at the beginning
+    history.entries.insert(0, HistoryEntry {
+        timestamp: Local::now(),
+        transcript: transcript.to_string(),
+    });
+    
+    // Limit history size
+    if history.entries.len() > MAX_HISTORY_ENTRIES {
+        history.entries.truncate(MAX_HISTORY_ENTRIES);
+    }
+    
+    save_history(&history)
+}
+
+fn show_history(limit: usize) -> Result<()> {
+    let history = load_history();
+    
+    if history.entries.is_empty() {
+        println!("No transcription history yet.");
+        return Ok(());
+    }
+    
+    // Take up to `limit` entries
+    let entries: Vec<_> = history.entries.iter().take(limit).collect();
+    
+    // Build display items (truncated)
+    let items: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let time = entry.timestamp.format("%Y-%m-%d %H:%M");
+            let text = entry.transcript.replace('\n', " ");
+            let truncated = if text.len() > 60 {
+                format!("{}...", &text[..57])
+            } else {
+                text
+            };
+            format!("[{}] {}", time, truncated)
+        })
+        .collect();
+    
+    // Show interactive selection
+    let selection = Select::with_theme(&ColorfulTheme::default())
+        .with_prompt("Select a transcription to copy to clipboard (Esc to cancel)")
+        .items(&items)
+        .default(0)
+        .interact_opt()?;
+    
+    if let Some(index) = selection {
+        let transcript = &entries[index].transcript;
+        copy_to_clipboard(transcript)?;
+        println!("Copied to clipboard: {}", if transcript.len() > 80 {
+            format!("{}...", &transcript[..77])
+        } else {
+            transcript.clone()
+        });
+    } else {
+        println!("Cancelled.");
+    }
+    
+    Ok(())
+}
+
+fn clear_history() -> Result<()> {
+    let path = history_path();
+    if path.exists() {
+        fs::remove_file(&path)?;
+        println!("History cleared.");
+    } else {
+        println!("No history to clear.");
+    }
+    Ok(())
 }
